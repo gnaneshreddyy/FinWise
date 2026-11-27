@@ -1,5 +1,6 @@
 import { api } from './backendApi';
 import { normalizeDateKey, toDateKey, toTimeKey } from '../../../core/finance/dates.js';
+import { TRANSACTION_SOURCES } from '../../../core/schemas.js';
 
 const DISPLAY_DATE = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -23,7 +24,7 @@ function toPayload(input) {
     amount: Number(input.amount) || 0,
     description: String(input.description || '').trim().slice(0, 200),
     category: input.category || 'other',
-    source: input.source === 'sample' ? 'sample' : 'manual',
+    source: TRANSACTION_SOURCES.includes(input.source) ? input.source : 'manual',
   };
 }
 
@@ -75,4 +76,14 @@ export async function addSampleTransactions(inputs) {
 export async function clearSampleTransactions() {
   const { deletedIds } = await api.delete('/transactions', { source: 'sample' });
   return deletedIds;
+}
+
+// Imports (quick add, screenshots, statements) save in batches the API accepts.
+export async function saveTransactions(inputs) {
+  const saved = [];
+  for (let start = 0; start < inputs.length; start += 500) {
+    const { transactions } = await api.post('/transactions', { transactions: inputs.slice(start, start + 500).map(toPayload) });
+    saved.push(...transactions.map(toUiTransaction));
+  }
+  return saved;
 }

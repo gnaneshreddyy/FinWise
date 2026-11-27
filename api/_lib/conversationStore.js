@@ -2,9 +2,10 @@ import { ObjectId } from 'mongodb';
 import { getDb } from './mongo.js';
 import { HttpError } from './http.js';
 import { conversationTitle } from '../../core/ai/memory.js';
+import { createIndex, search } from '../../core/knowledge/retrieval.js';
 
 // conversations: { _id, uid, title, createdAt, updatedAt, messageCount, preview }
-// messages:      { _id, conversationId, uid, role, content, createdAt, model?, usage? }
+// messages:      { _id, conversationId, uid, role, content, createdAt, model?, usage?, toolCalls?, grounding? }
 // Every query filters on uid, so one user can never read another user's thread.
 
 const HISTORY_TURNS = 12;
@@ -23,7 +24,11 @@ const toMessage = (doc) => ({
   role: doc.role,
   content: doc.content,
   createdAt: doc.createdAt,
+  ...(doc.role === 'assistant' ? { toolCalls: doc.toolCalls || [], grounding: doc.grounding || null } : {}),
 });
+
+// An earlier answer counts as evidence for follow-ups only if it passed the grounding check.
+const isVerified = (doc) => doc.role === 'assistant' && ['verified', 'no_figures'].includes(doc.grounding?.status);
 
 export async function getOrCreateConversation(uid, conversationId, firstMessage) {
   const db = await getDb();
@@ -48,10 +53,10 @@ export async function loadRecentTurns(uid, conversationId, limit = HISTORY_TURNS
     .sort({ createdAt: -1 })
     .limit(limit)
     .toArray();
-  return docs.reverse().map(({ role, content }) => ({ role, content }));
+  return docs.reverse().map((doc) => ({ role: doc.role, content: doc.content, verified: isVerified(doc) }));
 }
 
-export async function appendExchange(uid, conversationId, { userMessage, reply, model, usage }) {
+export async function appendExchange(uid, conversationId, { userMessage, reply, model, usage, toolCalls = [], grounding = null }) {
   const db = await getDb();
   const _id = new ObjectId(conversationId);
   const userAt = new Date();
@@ -59,7 +64,7 @@ export async function appendExchange(uid, conversationId, { userMessage, reply, 
 
   await db.collection('messages').insertMany([
     { conversationId: _id, uid, role: 'user', content: userMessage, createdAt: userAt },
-    { conversationId: _id, uid, role: 'assistant', content: reply, createdAt: replyAt, model, usage },
+    { conversationId: _id, uid, role: 'assistant', content: reply, createdAt: replyAt, model, usage, toolCalls, grounding },
   ]);
   await db.collection('conversations').updateOne(
     { _id, uid },
@@ -88,4 +93,20 @@ export async function deleteConversation(uid, conversationId) {
   const { deletedCount } = await db.collection('conversations').deleteOne({ _id, uid });
   if (!deletedCount) throw new HttpError(404, 'Conversation not found.');
   await db.collection('messages').deleteMany({ conversationId: _id, uid });
+}
+
+// Keyword search over the user's recent chats, for the assistant's history tool.
+// Only the user's own words and answers that passed the grounding check are
+// searchable, so an earlier unverified figure can never come back as "evidence".
+export async function searchPastMessages(uid, query, { excludeConversationId = null, scan = 300, limit = 4 } = {}) {
+  const db = await getDb();
+  const filter = { uid, $or: [{ role: 'user' }, { 'grounding.status': { $in: ['verified', 'no_figures'] } }] };
+  if (excludeConversationId) filter.conversationId = { $ne: new ObjectId(excludeConversationId) };
+  const docs = await db.collection('messages').find(filter).sort({ createdAt: -1 }).limit(scan).toArray();
+  const index = createIndex(docs.map((doc) => ({ id: doc._id.toHexString(), doc, text: doc.content })));
+  return search(index, query, { limit }).map(({ doc }) => ({
+    date: doc.createdAt.toISOString().slice(0, 10),
+    who: doc.role === 'user' ? 'user' : 'assistant',
+    excerpt: doc.content.length > 300 ? `${doc.content.slice(0, 297)}…` : doc.content,
+  }));
 }

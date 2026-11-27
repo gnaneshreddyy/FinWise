@@ -13,6 +13,8 @@ import memory from '../api/memory.js';
 import profile from '../api/profile.js';
 import transactions from '../api/transactions.js';
 import squads from '../api/squads.js';
+import plans from '../api/plans.js';
+import capture from '../api/capture.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(rootDir, '.env'), quiet: true });
@@ -30,6 +32,8 @@ app.all('/api/memory', memory);
 app.post('/api/profile', profile);
 app.all('/api/transactions', transactions);
 app.all('/api/squads', squads);
+app.all('/api/plans', plans);
+app.post('/api/capture', capture);
 
 const missing = ['MONGODB_URI', 'FIREBASE_SERVICE_ACCOUNT', 'GROQ_API_KEY'].filter((key) => !process.env[key]);
 app

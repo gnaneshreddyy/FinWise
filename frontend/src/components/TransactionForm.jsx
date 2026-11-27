@@ -7,7 +7,11 @@ const inputClass =
   'w-full rounded-lg border border-line bg-raised px-3.5 py-2.5 text-ink placeholder-ink-subtle transition-colors focus:border-accent focus:outline-none';
 
 // Add or edit a transaction. `initial` switches it into edit mode.
-export default function TransactionForm({ initial = null, onClose, onSubmit }) {
+// `suggest(description, direction)` returns { category, source } from the learned
+// categoriser; it only fills the category while the user has not picked one.
+export default function TransactionForm({ initial = null, onClose, onSubmit, suggest = null }) {
+  const [categoryTouched, setCategoryTouched] = useState(Boolean(initial));
+  const [suggestedFrom, setSuggestedFrom] = useState(null);
   const [direction, setDirection] = useState(initial && initial.amount > 0 ? 'inflow' : 'outflow');
   const [amount, setAmount] = useState(initial ? String(Math.abs(initial.amount)) : '');
   const [category, setCategory] = useState(initial?.category || 'food');
@@ -21,6 +25,17 @@ export default function TransactionForm({ initial = null, onClose, onSubmit }) {
   useEffect(() => {
     if (!categories.some((item) => item.value === category)) setCategory(categories[0].value);
   }, [categories, category]);
+
+  useEffect(() => {
+    if (!suggest || categoryTouched || description.trim().length < 3) return undefined;
+    const timer = setTimeout(() => {
+      const suggestion = suggest(description, direction === 'inflow' ? 'money_in' : 'money_out');
+      if (suggestion.source === 'default') return;
+      setCategory(suggestion.category);
+      setSuggestedFrom(suggestion.source);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [suggest, categoryTouched, description, direction]);
 
   useEffect(() => {
     const onKey = (event) => event.key === 'Escape' && onClose();
@@ -109,8 +124,20 @@ export default function TransactionForm({ initial = null, onClose, onSubmit }) {
           </label>
 
           <label className="block">
-            <span className="mb-1.5 block text-sm text-ink-muted">Category</span>
-            <select value={category} onChange={(event) => setCategory(event.target.value)} className={inputClass}>
+            <span className="mb-1.5 flex justify-between text-sm text-ink-muted">
+              Category
+              {suggestedFrom && !categoryTouched ? (
+                <span className="text-xs text-ink-subtle">{suggestedFrom === 'history' ? 'From how you filed this before' : 'Suggested'}</span>
+              ) : null}
+            </span>
+            <select
+              value={category}
+              onChange={(event) => {
+                setCategory(event.target.value);
+                setCategoryTouched(true);
+              }}
+              className={inputClass}
+            >
               {categories.map((item) => (
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}

@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Plus, Sparkles } from 'lucide-react';
 import { formatCurrency, getCurrentBalance } from '../services/financeSummary';
 import { buildFinancialSnapshot } from '../../../core/finance/snapshot.js';
 import { chartAxisTick, chartGridStroke, chartTooltipStyle, colors } from '../theme';
 import TransactionForm from './TransactionForm';
+import QuickCapture from './QuickCapture';
+import { buildCategoryModel, suggestCategory } from '../../../core/capture/categorize.js';
 import TransactionRow from './TransactionRow';
+import AlertsCard from './AlertsCard';
 
 const TIMEFRAMES = [
   { id: '1M', months: 1 },
@@ -50,9 +53,11 @@ export default function Dashboard({
   profile = null,
   transactions = [],
   onAddTransaction,
+  onImportTransactions,
   onLoadSample,
   onClearSample,
   onChangeView,
+  alerts = [],
   persistenceError = null,
 }) {
   const [timeframe, setTimeframe] = useState('3M');
@@ -68,6 +73,9 @@ export default function Dashboard({
   const hasTransactions = transactions.length > 0;
   const hasSample = transactions.some((transaction) => transaction.source === 'sample');
   const month = snapshot.current_month;
+  // Learned from this user's own filing; used by quick add, imports and the form.
+  const categoryModel = useMemo(() => buildCategoryModel(transactions), [transactions]);
+  const suggest = useCallback((description, direction) => suggestCategory(categoryModel, description, { direction }), [categoryModel]);
 
   const runSampleAction = async (action) => {
     setSampleBusy(true);
@@ -80,7 +88,7 @@ export default function Dashboard({
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      {showForm && <TransactionForm onClose={() => setShowForm(false)} onSubmit={onAddTransaction} />}
+      {showForm && <TransactionForm onClose={() => setShowForm(false)} onSubmit={onAddTransaction} suggest={suggest} />}
 
       <main className="mx-auto max-w-7xl px-4 py-8">
         {persistenceError ? (
@@ -103,6 +111,8 @@ export default function Dashboard({
             <Plus className="h-4 w-4" /> Add transaction
           </button>
         </header>
+
+        <QuickCapture transactions={transactions} categoryModel={categoryModel} onSave={onImportTransactions} />
 
         {hasSample ? (
           <div className="mb-6 flex flex-col gap-2 rounded-lg border border-line bg-surface px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
@@ -141,6 +151,7 @@ export default function Dashboard({
           </section>
         ) : (
           <>
+            <AlertsCard alerts={alerts} onOpenPlan={() => onChangeView?.('planning')} />
             <section className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-4">
               <Stat label="Balance" value={formatCurrency(balance)} />
               <Stat label="In this month" value={formatCurrency(month.income)} tone="gain" />

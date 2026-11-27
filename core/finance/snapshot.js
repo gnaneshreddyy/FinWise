@@ -1,32 +1,12 @@
-import { daysInMonth, monthKeyOf, normalizeDateKey, shiftMonthKey, toDateKey } from './dates.js';
+import { daysInMonth, monthKeyOf, shiftMonthKey, toDateKey } from './dates.js';
+import { normalizeTransactions } from './transactions.js';
 
 // Deterministic financial summary. Every number the AI is allowed to quote comes
 // from here, so the model narrates figures instead of computing them.
 
+export { normalizeCategory, normalizeTransactions } from './transactions.js';
+
 const round = (value) => Math.round(value * 100) / 100;
-
-export function normalizeCategory(category) {
-  const value = typeof category === 'string' ? category.trim().toLowerCase() : '';
-  return value || 'other';
-}
-
-// Coerce any stored or UI transaction into { date, amount, category, description }.
-export function normalizeTransactions(transactions = []) {
-  return transactions
-    .map((transaction) => {
-      const date = normalizeDateKey(transaction.date ?? transaction.rawDate);
-      const amount = Number(transaction.amount);
-      if (!date || !Number.isFinite(amount) || amount === 0) return null;
-      return {
-        date,
-        amount,
-        category: normalizeCategory(transaction.category),
-        description: String(transaction.description || transaction.name || '').slice(0, 120),
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.date.localeCompare(a.date));
-}
 
 function summarizeMonth(rows) {
   let income = 0;

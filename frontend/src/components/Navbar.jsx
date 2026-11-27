@@ -10,6 +10,7 @@ const Navbar = ({ user, profile, appView, onChangeView, onLogout, onOpenProfile 
     { id: 'home', label: 'Home' },
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'transactions', label: 'Statements' },
+    { id: 'planning', label: 'Plan' },
     { id: 'insights', label: 'Insights' },
     { id: 'papertrading', label: 'Paper Trading' },
   ];

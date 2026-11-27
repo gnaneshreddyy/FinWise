@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Brain, History, MessageCircle, Plus, Send, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Brain, History, MessageCircle, Plus, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import {
   deleteConversation,
   forgetMemory,
@@ -26,6 +26,76 @@ function renderInline(text) {
     part.startsWith('**') && part.endsWith('**') && part.length > 4
       ? <strong key={index} className="font-semibold">{part.slice(2, -2)}</strong>
       : part.replace(/^#{1,6}\s+/gm, '')
+  );
+}
+
+const TOOL_LABELS = {
+  get_spending_summary: 'Totalled your transactions',
+  compare_periods: 'Compared two periods',
+  list_transactions: 'Listed transactions',
+  get_recurring_payments: 'Checked recurring payments',
+  get_cashflow_forecast: 'Projected your balance',
+  simulate_purchase: 'Simulated the purchase',
+  get_budgets_and_goals: 'Read your budgets and goals',
+  get_unusual_spending: 'Looked for unusual spending',
+  get_overview: 'Read your overview',
+  search_finance_guides: 'Searched the finance guides',
+  search_my_history: 'Searched your history',
+};
+
+function describeArgs(args = {}) {
+  if (!args || typeof args !== 'object') return '';
+  const period = (value) => (value?.period === 'custom' ? `${value.from} to ${value.to}` : value?.period?.replaceAll('_', ' '));
+  const parts = [
+    args.current && args.previous ? `${period(args.current)} vs ${period(args.previous)}` : period(args),
+    args.category,
+    args.merchant && `"${args.merchant}"`,
+    args.direction === 'money_in' && 'income',
+    args.amount && `₹${Number(args.amount).toLocaleString('en-IN')}`,
+    args.days && `${args.days} days`,
+    args.query && `"${args.query}"`,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+// Shows whether every figure in an answer was traced to the user's data, and which lookups produced it.
+function AnswerProvenance({ grounding, toolCalls = [] }) {
+  const [open, setOpen] = useState(false);
+  if (!grounding && !toolCalls.length) return null;
+  const verified = grounding?.status === 'verified';
+  const unverified = grounding?.status === 'unverified';
+
+  return (
+    <div className="mt-1.5 max-w-[85%] text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {verified ? (
+          <span className="flex items-center gap-1 text-gain">
+            <ShieldCheck size={12} /> {grounding.checked} {grounding.checked === 1 ? 'figure' : 'figures'} checked against your data
+          </span>
+        ) : null}
+        {unverified ? (
+          <span className="flex items-center gap-1 text-warn">
+            <AlertTriangle size={12} /> Couldn&apos;t verify {grounding.ungrounded.map((figure) => figure.text).join(', ')}
+          </span>
+        ) : null}
+        {toolCalls.length ? (
+          <button onClick={() => setOpen((value) => !value)} className="text-ink-subtle hover:text-ink-muted">
+            {open ? 'Hide' : 'How I got this'}
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <ul className="mt-1.5 space-y-0.5 border-l border-line pl-2.5 text-ink-subtle">
+          {toolCalls.map((call, index) => (
+            <li key={index}>
+              {TOOL_LABELS[call.name] || call.name}
+              {describeArgs(call.args) ? <span className="text-ink-muted"> · {describeArgs(call.args)}</span> : null}
+              {call.error ? <span className="text-loss"> (failed)</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -85,7 +155,7 @@ const Chatbot = ({ transactionCount = 0 }) => {
     try {
       const data = await getConversation(id);
       setConversation({ id: data.conversation.id, title: data.conversation.title });
-      setMessages(data.messages.map(({ role, content }) => ({ role, content })));
+      setMessages(data.messages.map(({ role, content, toolCalls, grounding }) => ({ role, content, toolCalls, grounding })));
     } catch (error) {
       setMessages([{ role: 'assistant', content: error.message, error: true }]);
     } finally {
@@ -124,7 +194,10 @@ const Chatbot = ({ transactionCount = 0 }) => {
       const data = await requestChatReply(message, conversation?.id);
       setConversation(data.conversation);
       setConversations(null); // list is stale now; refetched next time it opens
-      setMessages((prev) => [...prev, { role: 'assistant', content: data.reply, remembered: data.remembered }]);
+      setMessages((prev) => [
+        ...prev,
+        { role: 'assistant', content: data.reply, remembered: data.remembered, toolCalls: data.toolCalls, grounding: data.grounding },
+      ]);
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -263,6 +336,9 @@ const Chatbot = ({ transactionCount = 0 }) => {
                       >
                         {message.role === 'assistant' && !message.error ? renderInline(message.content) : message.content}
                       </p>
+                      {message.role === 'assistant' && !message.error ? (
+                        <AnswerProvenance grounding={message.grounding} toolCalls={message.toolCalls} />
+                      ) : null}
                       {message.remembered?.length ? (
                         <button
                           onClick={() => setPanel('memory')}

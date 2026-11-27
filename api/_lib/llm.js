@@ -2,7 +2,7 @@ import process from 'node:process';
 import { HttpError } from './http.js';
 
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 30_000;
 
 async function requestCompletion(body, apiKey) {
   const controller = new AbortController();
@@ -20,7 +20,7 @@ async function requestCompletion(body, apiKey) {
 }
 
 // Single LLM entry point for every route. Retries once on rate limits and server errors.
-export async function completeChat({ messages, json = false, temperature = 0.2, maxTokens = 600 }) {
+export async function completeChat({ messages, json = false, temperature = 0.2, maxTokens = 600, tools, toolChoice = 'auto' }) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new HttpError(500, 'The AI service is not configured on the server.');
 
@@ -35,28 +35,44 @@ export async function completeChat({ messages, json = false, temperature = 0.2, 
     messages,
     ...(isReasoningModel ? { reasoning_effort: 'low', include_reasoning: false } : {}),
     ...(json ? { response_format: { type: 'json_object' } } : {}),
+    ...(tools?.length ? { tools, tool_choice: toolChoice } : {}),
   };
 
+  // Rate limits (429) are retried after the provider's own retry-after hint, as
+  // long as the wait fits the budget. Serverless requests keep the budget short
+  // so they fail fast; the eval runner raises it with LLM_MAX_RETRY_WAIT_MS.
+  const maxWaitMs = Number(process.env.LLM_MAX_RETRY_WAIT_MS) || 6000;
+  let waitedMs = 0;
   let response;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       response = await requestCompletion(body, apiKey);
     } catch (error) {
-      if (attempt === 1) throw new HttpError(504, 'The AI service timed out.', { cause: error });
+      if (attempt >= 1) throw new HttpError(504, 'The AI service timed out.', { cause: error });
       continue;
     }
     if (response.ok || (response.status !== 429 && response.status < 500)) break;
-    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 800));
+    const hinted = Number(response.headers.get('retry-after')) * 1000;
+    const delay = Number.isFinite(hinted) && hinted > 0 ? hinted + 250 : 800 * 2 ** attempt;
+    if (waitedMs + delay > maxWaitMs) break;
+    waitedMs += delay;
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     console.error('LLM request failed', response.status, data?.error?.message);
-    throw new HttpError(502, 'The AI service is unavailable right now.');
+    throw new HttpError(
+      response.status === 429 ? 429 : 502,
+      response.status === 429 ? 'The AI service is busy. Try again in a few seconds.' : 'The AI service is unavailable right now.',
+      response.status === 429 ? { headers: { 'Retry-After': response.headers.get('retry-after') || '10' } } : {}
+    );
   }
 
+  const message = data?.choices?.[0]?.message || {};
   return {
-    content: data?.choices?.[0]?.message?.content || '',
+    content: message.content || '',
+    toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
     usage: data?.usage || null,
     model: data?.model || model,
   };

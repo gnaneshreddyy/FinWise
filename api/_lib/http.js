@@ -44,7 +44,7 @@ export function createHandler({ method = 'POST', schema, rateLimit, handle }) {
         body = parsed.data;
       }
 
-      const result = await handle({ user, body });
+      const result = await handle({ user, body, req });
       console.info(JSON.stringify({ route: req.url, uid: user.uid, ms: Date.now() - startedAt, status: 200 }));
       return res.status(200).json(result);
     } catch (error) {

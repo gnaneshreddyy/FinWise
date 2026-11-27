@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     // Same-origin /api in development, exactly like Vercel in production.
     server: {
       proxy: {
-        '/api': `http://localhost:${env.API_PORT || 5000}`,
+        '/api': `http://localhost:${env.API_PORT || 3000}`,
       },
     },
     plugins: [react(), tailwindcss()],

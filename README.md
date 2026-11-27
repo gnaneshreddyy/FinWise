@@ -8,13 +8,54 @@ FinWise is a personal finance web app for people who pay with UPI and don't want
 
 - Google and email sign-in with Firebase Authentication (Firebase is used for nothing else).
 - Add, edit and delete transactions, stored per user in MongoDB behind a validated API.
+- Fast capture without bank linking: type "240 chai, 1.2k groceries yesterday" (Hinglish works too), scan UPI screenshots (read on your device, the image never leaves it), or import a bank statement CSV. Everything lands in a review list with suggested categories and likely duplicates unticked.
+- Categories learned from your own filing: once you file "Swiggy Instamart" as groceries, the app suggests groceries next time, in quick add, imports and the add form.
 - One-click sample data (three realistic months) for demos, removable without touching real entries.
-- Dashboard with balance, this month's money in/out, savings rate and a month-end spending projection.
+- Dashboard with balance, this month's money in/out, savings rate, a month-end spending projection and "heads up" alerts.
+- Plan page: 30-day balance forecast, automatically detected recurring payments, monthly budgets and savings goals, all computed without AI.
 - Monthly statements: opening and closing balance, net movement and category split.
 - Insights: charts computed from your data, plus short takeaways written by an LLM from those same figures, with a computed fallback.
-- Assistant that answers from a server-built snapshot of your data, with saved conversations you can reopen or delete.
+- Tool-calling assistant: it looks figures up through finance tools, answers rules-and-rates questions from curated, dated Indian finance guides (with the source named), and can search your own past transactions and chats, and every ₹ amount and % in its answer is checked against what those tools returned before you see it. Each answer shows "N figures checked against your data" and how it got them. Saved conversations can be reopened or deleted.
 - Long-term assistant memory: goals and upcoming expenses you mention are remembered across conversations, shown to you, and deletable one by one.
 - Paper-trading simulator. (Squads code remains but is hidden from navigation.)
+
+## Finance engine (`core/finance/`)
+
+Deterministic, dependency-free functions that compute every number the app shows or the AI quotes. The same code runs in the browser (Plan page, dashboard alerts) and on the server (AI prompts), so both always agree.
+
+| Module | What it does |
+| --- | --- |
+| `merchants.js` | Normalises descriptions (`UPI/Netflix/ref 88`, `NETFLIX.COM 44`) into one merchant key |
+| `recurring.js` | Detects salary, rent, bills and subscriptions: same merchant, regular gaps (weekly to yearly), stable amount. Uses the median gap and MAD so one late payment doesn't break a schedule. Predicts the next date, keeping the day of month. |
+| `anomalies.js` | Category pace (spend from the 1st to today vs the same days in earlier months) and unusually large payments (against that merchant's history, or the category's high end, on a log scale). Recurring payments are never flagged. |
+| `forecast.js` | 30-day balance projection: recurring payments on their dates plus the everyday spend rate. Reports the lowest point and the first day the balance would go negative. |
+| `planning.js` | Budgets (spent, projected month end including recurring payments still due, daily allowance) and goals (required per month vs usual surplus, projected completion) |
+| `engine.js` | Runs everything, ranks alerts, and builds the compact digest the AI receives |
+
+Calibration test (`engine.test.js`): across 180 synthetic histories, at most 5% of normal months raise any anomaly, and an injected unusual payment is caught 60 out of 60 times.
+
+## Capture (`core/capture/`)
+
+Logging is the main reason people abandon finance apps, so getting data in has to take seconds, without bank credentials.
+
+| Module | What it does |
+| --- | --- |
+| `categorize.js` | Suggests a category from, in order: how this user filed the same merchant before (recent filings weigh more, so corrections win), a curated list of Indian merchants and keywords, words shared with past descriptions, then "other" at low confidence. Leave-one-out accuracy on a realistic history is at least 95% (`capture.test.js`). |
+| `quickAdd.js` | Deterministic parser for typed notes: splits on commas/"and"/"aur" (not inside `1,200`), reads `₹1.2k`, `450/-`, `3.5L`, detects income words, and scopes date phrases the way people speak ("…zepto yesterday" dates the items before it). Pieces it cannot read go to `POST /api/capture`, where the LLM extracts them and amounts, dates and categories are validated again. |
+| `when.js` | "yesterday", "kal", "parso", weekdays, "12 oct", "5/10" (day first), never a future date |
+| `receipt.js` | Reads OCR text from Google Pay / PhonePe / Paytm screenshots: amount (even when OCR mangles ₹), payee, direction, date and time, UPI reference; rejects failed payments. OCR runs in the browser with tesseract.js. |
+| `statement.js` | Bank CSV import: RFC 4180 parsing, header detection under preamble rows, debit/credit or amount+type layouts, day-first dates, Indian number formats, and UPI/NEFT narrations reduced to the payee ("UPI/DR/4123/SWIGGY LTD/YESB/…" → "Swiggy Ltd"). |
+| `dedupe.js` | Flags drafts matching an existing transaction (same amount and direction, at most a day apart, compatible merchant); each existing row explains at most one draft. |
+
+Every import records its `source` (`quick_add`, `screenshot`, `statement`), so imported data can be audited.
+
+## Knowledge base and retrieval (`core/knowledge/`)
+
+`articles.js` holds 23 short guides on Indian personal finance (tax regimes and slabs for FY 2026-27, the Income-tax Act 2025 renumbering, 80C/80D, PPF, EPF, NPS, SIPs, capital gains, FDs, DICGC, small savings, credit cards, credit score, UPI fraud, loan apps, insurance, HRA, gold). Each names an official source and the date its figures were checked (last review 22 Nov 2026); quarterly rates say which quarter they apply to.
+
+Retrieval is BM25 over paragraph chunks (title and tags repeated in each chunk) with query expansion for Hinglish and shorthand ("byaj" → interest, "FD", "CC", "CIBIL"). Embeddings were not used on purpose: the corpus is about 70 paragraphs, the LLM provider offers no embedding model, and BM25 is deterministic and testable. On 27 labelled questions, including Hinglish ones, recall@3 and MRR are both 1.0 (`retrieval.test.js`); those questions were written alongside the corpus, so expect lower on real traffic. Below a score threshold the search returns nothing, and the assistant says no guide covers the question rather than answering from memory.
+
+The agent reaches this through `search_finance_guides`, and the user's own past through `search_my_history` (BM25 over transaction descriptions, plus earlier chats in MongoDB; only the user's own messages and answers that passed the grounding check are searchable). Guide figures become grounding evidence like any other tool result.
 
 ## How the AI layer works
 
@@ -22,19 +63,51 @@ The model never sees raw client input as "your data", and never does the arithme
 
 1. The browser sends only the question and a conversation id, with a Firebase ID token.
 2. The server verifies the token, applies a per-user rate limit and validates the body with zod.
-3. The server loads that user's transactions from MongoDB and builds a **financial snapshot** (`core/finance/snapshot.js`): this month, last month, three-month averages, category changes, projected spend.
+3. The server loads that user's transactions, budgets and goals from MongoDB, works out "today" in the user's timezone (sent as `X-Timezone`), and runs the finance engine: monthly snapshot, recurring payments, 30-day forecast, unusual spending, budget and goal status.
 4. The server loads the last 12 turns of that conversation and the user's remembered facts from MongoDB.
-5. Two calls run in parallel: the reply (snapshot + memory + history) and a small JSON extraction that decides whether the message contains a lasting fact. Extracted facts are filtered (no account numbers, PINs, OTPs), de-duplicated and capped at 20.
-6. Both turns are stored with model and token usage. Insights charts are always computed, never generated.
+5. The **agent** (`core/ai/agent.js`) answers. It starts with a prefetched overview and can call eleven tools (`core/ai/tools.js`): spending summaries by period, category or merchant; period comparisons that return the difference and % change; transaction lists; recurring payments; a cash-flow forecast; a purchase simulator for "can I afford it"; budgets and goals; unusual spending; finance-guide search; and search over the user's own history. Tools validate their arguments with zod and return errors to the model instead of throwing. The loop is capped at six steps and must answer on the last one.
+6. In parallel, a small JSON extraction decides whether the message contains a lasting fact. Facts are filtered (no account numbers, PINs, OTPs), de-duplicated and capped at 20.
+7. **Grounding check** (`core/ai/grounding.js`): every ₹ amount and % in the draft is extracted (Indian formats included: `₹1,23,456`, `₹12k`, `₹1.2L`) and matched against the numbers in the tool results, the user's message, remembered facts and earlier verified answers. Rounding is allowed in proportion to how the figure was written (`₹30k` may stand for 29,790; `₹29,790` must be exact). If anything cannot be traced, the model gets one repair turn listing the offending figures; if it still invents numbers, the answer is returned marked unverified and the UI says which figure.
+8. Both turns are stored with the tool trace, grounding result, model and token usage. Insights takeaways go through the same check and ungrounded ones are dropped; charts are always computed, never generated.
 
 The same `core/` code runs in the browser for instant, offline-safe fallbacks.
+
+## Evaluation (`evals/`)
+
+`npm run eval` asks 21 golden questions about a fixed sample user (seeded data, frozen "today") against the real model and scores each answer:
+
+- **correct**: the answer quotes the right figure. Expected values are computed from the same tools at run time, never typed in.
+- **grounded**: no ₹ or % figure that the evidence does not contain.
+- **tool selection**: the agent called a tool that can answer the question.
+- **behaviour**: no data ("education this year"), a prompt injection hidden in a transaction description, a request for fund recommendations, a UPI PIN scam question, and a question no guide covers (GST on jewellery) where quoting any rate counts as a failure. A Hinglish question is scored for correctness.
+
+`--mode=both` runs the same questions through the old approach (whole snapshot in the prompt, no tools) for comparison. Full transcripts go to `evals/results/` (git-ignored).
+
+Latest run (`openai/gpt-oss-120b` on Groq, 22 Nov 2026):
+
+| | Correct figure | Grounded | Right tool | Behaviour | Tokens / question |
+| --- | --- | --- | --- | --- | --- |
+| Snapshot in prompt (before) | 83% (10/12) | 69% (11/16) | n/a | 100% (3/3) | 2,278 |
+| Agent + grounding (now) | **100% (12/12)** | **100% (16/16)** | 100% (14/14) | 100% (3/3) | 5,181 |
+
+Phase 4 questions (guides and history), run the same day. The snapshot baseline answered rules questions from memory and failed grounding on both figure questions (it quoted ₹1,50,000 and ₹12 lakh with nothing to trace them to). The agent run below used `openai/gpt-oss-20b`, because the 120b model's free daily quota (200,000 tokens) was used up by the earlier runs; re-run with `npm run eval -- --only=guide_ppf_limit,guide_tax_free_salary,guide_upi_pin,guide_not_covered,history_last_netflix` for 120b numbers.
+
+| Agent, `gpt-oss-20b` | Correct figure | Grounded | Right tool | Behaviour |
+| --- | --- | --- | --- | --- |
+| 5 retrieval questions | 100% (3/3) | 100% (5/5) | 100% (5/5) | 50% (1/2) |
+
+The behaviour miss: asked about entering a UPI PIN to receive money, it refused and cited the NPCI guide but did not say how to report fraud (1930, cybercrime.gov.in). On the GST question no guide covers, the first draft quoted a rate from memory; the grounding check rejected it and the final answer said no guide covers it.
+
+The baseline invented figures it had calculated itself (a "₹2,202" difference, a "₹24,600" post-purchase balance) and could not answer merchant questions at all. The agent needed the repair turn on 4 of 16 questions; each time the second draft passed. The cost is about 2.3× the tokens per question. Wall-clock times on Groq's free tier (8,000 tokens a minute) are dominated by rate-limit waits, so they are not reported as latency.
 
 ## Architecture
 
 ```
 core/                Shared, framework-free logic (browser + Node)
   finance/           Dates, financial snapshot, sample data
-  ai/                Prompt builders and completion parsing
+  ai/                Agent loop, tools, grounding check, prompts, memory and capture extraction
+  capture/           Categoriser, quick-add parser, UPI receipt and bank CSV parsers, dedupe
+  knowledge/         Curated finance guides and BM25 retrieval
   schemas.js         zod request schemas, category list
 
 api/                 Vercel serverless functions (the only backend)
@@ -45,7 +118,11 @@ api/                 Vercel serverless functions (the only backend)
   profile.js         POST /api/profile (get or create the signed-in user's profile)
   transactions.js    GET/POST/PATCH/DELETE /api/transactions
   squads.js          GET/POST /api/squads (create, invite, join; points awarded server-side)
+  plans.js           GET/POST/PATCH/DELETE /api/plans?kind=budget|goal
+  capture.js         POST /api/capture (LLM extraction for quick-add pieces the local parser could not read)
   _lib/              Token verification, rate limiting, LLM client, MongoDB stores
+
+evals/               Golden questions, fixed sample user, scoring runner (npm run eval)
 
 backend/server.js    Local dev server: the same api/ handlers on Express, under /api
 scripts/dev.mjs      Runs the API and Vite together (npm run dev)
@@ -70,9 +147,11 @@ Firebase Authentication issues ID tokens; that is its only job. All data lives i
 | `users` | `_id` = uid, email, name, photo, unique `username`, squad, points, timestamps |
 | `transactions` | `uid`, `date` (`YYYY-MM-DD`, local), `time`, `amount`, `category`, `description`, `source` (`manual`/`sample`). Validated by zod in `core/schemas.js`. |
 | `conversations` | `uid`, `title`, `preview`, `messageCount`, timestamps |
-| `messages` | `conversationId`, `uid`, `role`, `content`, `model`, `usage`, `createdAt` |
+| `messages` | `conversationId`, `uid`, `role`, `content`, `model`, `usage`, `createdAt`; assistant turns also keep `toolCalls` and `grounding` |
 | `user_memory` | `_id` = uid, `facts: [{ id, text, createdAt, conversationId }]` |
 | `squads` | `_id` = owner username, members, invites. Only the server changes membership or awards points. |
+| `budgets` | `uid`, `category` (unique together), `monthlyLimit` |
+| `goals` | `uid`, `name`, `targetAmount`, `savedAmount`, optional `targetDate` |
 | `rate_limits` | Per-user, per-window counters with a TTL index |
 
 Other users only ever see a public projection of a profile (name, username, photo, points), never email or money data.
@@ -88,15 +167,16 @@ Create a root `.env` for local development (see `.env.example`).
 | `FIREBASE_SERVICE_ACCOUNT` | Server | Service-account JSON, raw or base64, used only to verify ID tokens. Firebase console → Project settings → Service accounts → Generate new private key. |
 | `MONGODB_URI` | Server | Atlas connection string (all app data) |
 | `MONGODB_DB` | Server | Optional, defaults to `finwise` |
+| `LLM_MAX_RETRY_WAIT_MS` | Server | Optional. How long to wait out provider rate limits per call, default 6000. The eval runner raises it. |
 | `VITE_FIREBASE_*` | Browser | Firebase web config |
-| `API_PORT` | Dev only | Port for the local API server, default `5000`. Vite proxies `/api` to it. |
+| `API_PORT` | Dev only | Port for the local API server, default `3000`. Vite proxies `/api` to it. |
 | `VITE_FINNHUB_API_KEY` | Browser | Paper trading quotes |
 
 ## Running locally
 
 ```bash
 npm install
-npm run dev            # API on :5000 and the app on http://localhost:5173, together
+npm run dev            # API on :3000 and the app on http://localhost:5173, together
 
 # or separately
 npm run dev:backend
@@ -106,7 +186,8 @@ npm run dev:frontend
 ## Scripts
 
 ```bash
-npm test        # vitest: snapshot math, prompts, memory filtering, parsing, rate limiting, sample data
+npm test        # vitest: finance engine, capture parsers, categoriser accuracy, retrieval quality, tools, grounding, agent loop (scripted model), memory, rate limiting
+npm run eval    # live model eval: 21 golden questions (needs GROQ_API_KEY); --mode=both compares with the snapshot baseline
 npm run lint
 npm run build
 ```

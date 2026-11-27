@@ -16,6 +16,9 @@ export const TRANSACTION_CATEGORIES = Object.freeze([
   'other',
 ]);
 
+// Where a transaction came from, so imports can be audited (and sample data removed).
+export const TRANSACTION_SOURCES = Object.freeze(['manual', 'sample', 'quick_add', 'screenshot', 'statement']);
+
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
 
 // History is no longer sent by the client: the server loads it from the stored conversation.
@@ -42,7 +45,7 @@ export const transactionInputSchema = z.object({
     .refine((value) => Math.abs(value) < 100_000_000, 'amount is too large'),
   category: z.enum(TRANSACTION_CATEGORIES),
   description: z.string().trim().max(200).default(''),
-  source: z.enum(['manual', 'sample']).default('manual'),
+  source: z.enum(TRANSACTION_SOURCES).default('manual'),
 });
 
 export const transactionCreateSchema = z.object({
@@ -62,3 +65,24 @@ export const squadActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('invite'), username: z.string().trim().min(1).max(40) }),
   z.object({ action: z.literal('join'), username: z.string().trim().min(1).max(40) }),
 ]);
+
+export const EXPENSE_CATEGORY_IDS = TRANSACTION_CATEGORIES.filter((id) => !['salary', 'freelance', 'refund'].includes(id));
+
+const rupees = z.number().finite().nonnegative().max(100_000_000);
+const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD');
+
+export const budgetUpsertSchema = z.object({
+  category: z.enum(EXPENSE_CATEGORY_IDS),
+  monthlyLimit: rupees.refine((value) => value > 0, 'limit must be more than zero'),
+});
+export const budgetDeleteSchema = z.object({ category: z.enum(EXPENSE_CATEGORY_IDS) });
+
+export const goalCreateSchema = z.object({
+  name: z.string().trim().min(1, 'name is required').max(60),
+  targetAmount: rupees.refine((value) => value > 0, 'target must be more than zero'),
+  savedAmount: rupees.default(0),
+  targetDate: dateKey.optional(),
+});
+// null clears the deadline; omitted fields are left unchanged.
+export const goalUpdateSchema = goalCreateSchema.partial().extend({ id: objectId, targetDate: dateKey.nullable().optional() });
+export const goalDeleteSchema = z.object({ id: objectId });

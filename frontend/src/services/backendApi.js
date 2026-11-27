@@ -19,6 +19,8 @@ async function request(method, path, { body, query } = {}) {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
+        // The server computes "today" and "this month" in the user's timezone.
+        'X-Timezone': Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,

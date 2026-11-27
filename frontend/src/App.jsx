@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './config/firebase';
 import { getOrCreateUserProfile, getUserProfile } from './services/userProfile';
@@ -7,11 +7,14 @@ import {
   clearSampleTransactions,
   deleteUserTransaction,
   getUserTransactions,
+  saveTransactions,
   saveUserTransaction,
   sortTransactions,
   updateUserTransaction,
 } from './services/transactions';
 import { generateSampleTransactions } from '../../core/finance/sampleData.js';
+import { analyzeFinances } from '../../core/finance/engine.js';
+import { addGoal, editGoal, getPlans, removeBudget, removeGoal, saveBudget } from './services/plans';
 import { logout } from './services/authService';
 import Home from './components/Home';
 import Dashboard from './components/Dashboard';
@@ -23,6 +26,7 @@ import UserProfile from './components/UserProfile';
 import Rewards from './components/Rewards';
 import Insights from './components/Insights';
 import Transactions from './components/Transactions';
+import Planning from './components/Planning';
 
 function fallbackProfile(currentUser) {
   return {
@@ -45,6 +49,14 @@ function App() {
   const [currentUserProfile, setCurrentUserProfile] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [transactionError, setTransactionError] = useState(null);
+  const [plans, setPlans] = useState({ budgets: [], goals: [] });
+  const [plansError, setPlansError] = useState(null);
+
+  // The whole finance engine runs in the browser on the same code the server uses for the AI.
+  const analysis = useMemo(
+    () => analyzeFinances(transactions, { profile: currentUserProfile, budgets: plans.budgets, goals: plans.goals }),
+    [transactions, currentUserProfile, plans]
+  );
 
   const refreshCurrentUserProfile = async () => {
     if (!user?.uid) return null;
@@ -58,6 +70,8 @@ function App() {
     setSelectedProfile(null);
     setTransactions([]);
     setTransactionError(null);
+    setPlans({ budgets: [], goals: [] });
+    setPlansError(null);
   };
 
   const handleLogout = async () => {
@@ -87,7 +101,16 @@ function App() {
       }
 
       try {
-        setTransactions(await getUserTransactions());
+        const [loadedTransactions, loadedPlans] = await Promise.all([
+          getUserTransactions(),
+          getPlans().catch((plansLoadError) => {
+            console.error('Failed to load budgets and goals:', plansLoadError);
+            setPlansError('Could not load your budgets and goals right now.');
+            return { budgets: [], goals: [] };
+          }),
+        ]);
+        setTransactions(loadedTransactions);
+        setPlans(loadedPlans);
         setTransactionError(null);
       } catch (transactionLoadError) {
         console.error('Failed to load transactions:', transactionLoadError);
@@ -131,6 +154,11 @@ function App() {
     setTransactions((prev) => sortTransactions([created, ...prev]));
   });
 
+  const handleImportTransactions = withPersistence(async (inputs) => {
+    const created = await saveTransactions(inputs);
+    setTransactions((prev) => sortTransactions([...created, ...prev]));
+  });
+
   const handleUpdateTransaction = withPersistence(async (id, values) => {
     const updated = await updateUserTransaction(id, values);
     setTransactions((prev) => sortTransactions(prev.map((item) => (item.id === id ? updated : item))));
@@ -157,12 +185,21 @@ function App() {
       profile={currentUserProfile}
       transactions={transactions}
       onAddTransaction={handleAddTransaction}
+      onImportTransactions={handleImportTransactions}
       onLoadSample={handleLoadSample}
       onClearSample={handleClearSample}
       onChangeView={setAppView}
+      alerts={analysis.alerts}
       persistenceError={transactionError}
     />
   );
+
+  // Plan mutations return the updated list from the server; errors surface in the form.
+  const updatePlans = (key, action) => async (...args) => {
+    const list = await action(...args);
+    setPlans((prev) => ({ ...prev, [key]: list }));
+    setPlansError(null);
+  };
 
   const renderSignedInView = () => {
     switch (appView) {
@@ -197,6 +234,18 @@ function App() {
         return <Rewards onBack={() => setAppView('squads')} profile={currentUserProfile} />;
       case 'insights':
         return <Insights transactions={transactions} />;
+      case 'planning':
+        return (
+          <Planning
+            analysis={analysis}
+            plansError={plansError}
+            onSaveBudget={updatePlans('budgets', saveBudget)}
+            onRemoveBudget={updatePlans('budgets', removeBudget)}
+            onAddGoal={updatePlans('goals', addGoal)}
+            onUpdateGoal={updatePlans('goals', editGoal)}
+            onRemoveGoal={updatePlans('goals', removeGoal)}
+          />
+        );
       default:
         return dashboard;
     }

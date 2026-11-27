@@ -10,7 +10,8 @@
     "build": "vite build --config frontend/vite.config.js",
     "lint": "eslint .",
     "preview": "vite preview --config frontend/vite.config.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval": "node evals/run.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.13",

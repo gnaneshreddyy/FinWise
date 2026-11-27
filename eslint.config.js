@@ -37,7 +37,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['api/**/*.js', 'backend/**/*.js', 'scripts/**/*.mjs', 'eslint.config.js'],
+    files: ['api/**/*.js', 'backend/**/*.js', 'scripts/**/*.mjs', 'evals/**/*.{js,mjs}', 'eslint.config.js'],
     extends: [js.configs.recommended],
     languageOptions: {
       ecmaVersion: 'latest',
