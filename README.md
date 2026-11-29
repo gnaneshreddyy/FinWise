@@ -1,10 +1,36 @@
 # FinWise
 
-FinWise is a personal finance web app for people who pay with UPI and don't want to link a bank. You log income and spending; FinWise turns it into monthly statements, computed insights and an assistant that answers questions about your own numbers.
+FinWise is a personal finance web app for people in India who pay with UPI and don't want to hand a bank login to an app. You log what comes in and goes out (in seconds, by typing, scanning a screenshot or importing a statement). FinWise then shows where your money went, what's coming next, whether your budgets and goals are on track, and answers questions about your own numbers with an AI assistant that is not allowed to make figures up.
 
 [**Live Demo**](https://fin-wise-self.vercel.app/)
 
-## Features
+## What it does
+
+| Screen | What you get |
+| --- | --- |
+| **Dashboard** | Balance, money in and out this month, how much you kept, a month-end spending projection, "heads up" alerts, and a quick-add bar. |
+| **Quick add, screenshots, statements** | Type "240 chai, 1.2k groceries yesterday" (Hinglish works), scan a Google Pay / PhonePe / Paytm screenshot (read on your device), or import a bank CSV. Everything goes to a review list with suggested categories and likely duplicates unticked before anything is saved. |
+| **Statements** | Month by month: opening and closing balance, money in, money out, and where it went. Edit or delete any entry. |
+| **Plan** | A 30-day balance forecast, recurring payments the app detected on its own (rent, salary, subscriptions), monthly budgets per category and savings goals with "on track / stretch" status. |
+| **Insights** | Charts computed from your data, plus short written takeaways whose every number is checked against those charts. |
+| **Weekly digest** | Every Monday: last week against your own typical week, top categories, new merchants, payments due in the next 7 days, and budgets or goals that need attention. The bell lights up when it's ready. |
+| **Assistant** | Ask "how much did I spend on Swiggy last month?", "can I afford a ₹25,000 phone next week?" or "what's the PPF limit?". It looks things up with tools, cites a dated official source for rules and rates, remembers goals you mention (you can see and delete them), and every ₹ amount and % it shows has been traced to your data or a guide. |
+| **Paper trading** | A practice simulator with ₹1,00,000 of virtual cash. Prices are simulated, not live market data. |
+
+Sample data (three realistic months) can be loaded with one click for a demo and removed without touching real entries.
+
+### What's technically interesting
+
+- **The AI never does the maths.** A deterministic finance engine (`core/finance/`) computes every number; the assistant is a tool-calling agent that asks it for figures.
+- **Grounding check.** Every ₹ amount and % in an answer is matched against what the tools returned. Untraceable figures get one repair attempt, then are removed before the user sees them.
+- **Retrieval (RAG)** over 23 curated, dated Indian finance guides, and over the user's own past transactions and chats.
+- **Measured, not assumed.** A 21-question eval suite against the real model (100% correct and grounded vs 93% / 67% for the old prompt-stuffing approach), a live end-to-end script, and 182 unit tests.
+
+### Tech stack
+
+React 19 + Vite + Tailwind v4 · Vercel serverless functions (Node) · MongoDB Atlas · Firebase Authentication (sign-in only) · Groq (`gpt-oss-120b`) · tesseract.js (on-device OCR) · zod · Vitest
+
+## Features in detail
 
 - Google and email sign-in with Firebase Authentication (Firebase is used for nothing else).
 - Add, edit and delete transactions, stored per user in MongoDB behind a validated API.
@@ -18,7 +44,7 @@ FinWise is a personal finance web app for people who pay with UPI and don't want
 - Insights: charts computed from your data, plus short takeaways written by an LLM from those same figures, with a computed fallback.
 - Tool-calling assistant: it looks figures up through finance tools, answers rules-and-rates questions from curated, dated Indian finance guides (with the source named), and can search your own past transactions and chats, and every ₹ amount and % in its answer is checked against what those tools returned before you see it. Each answer shows "N figures checked against your data" and how it got them. Saved conversations can be reopened or deleted.
 - Long-term assistant memory: goals and upcoming expenses you mention are remembered across conversations, shown to you, and deletable one by one.
-- Paper-trading simulator. (Squads code remains but is hidden from navigation.)
+- Paper-trading simulator with simulated prices (no live market feed). Squads code remains but is hidden from navigation.
 
 ## Finance engine (`core/finance/`)
 
@@ -110,7 +136,7 @@ The baseline invented figures it had calculated itself (a "₹2,202" difference,
 
 ```
 core/                Shared, framework-free logic (browser + Node)
-  finance/           Dates, financial snapshot, sample data
+  finance/           Finance engine: snapshot, recurring, anomalies, forecast, budgets/goals, weekly digest, sample data
   ai/                Agent loop, tools, grounding check, prompts, memory and capture extraction
   capture/           Categoriser, quick-add parser, UPI receipt and bank CSV parsers, dedupe
   knowledge/         Curated finance guides and BM25 retrieval
@@ -154,7 +180,7 @@ Firebase Authentication issues ID tokens; that is its only job. All data lives i
 | Collection | Contents |
 | --- | --- |
 | `users` | `_id` = uid, email, name, photo, unique `username`, squad, points, timestamps |
-| `transactions` | `uid`, `date` (`YYYY-MM-DD`, local), `time`, `amount`, `category`, `description`, `source` (`manual`/`sample`). Validated by zod in `core/schemas.js`. |
+| `transactions` | `uid`, `date` (`YYYY-MM-DD`, local), `time`, `amount`, `category`, `description`, `source` (`manual`, `sample`, `quick_add`, `screenshot`, `statement`). Validated by zod in `core/schemas.js`. |
 | `conversations` | `uid`, `title`, `preview`, `messageCount`, timestamps |
 | `messages` | `conversationId`, `uid`, `role`, `content`, `model`, `usage`, `createdAt`; assistant turns also keep `toolCalls` and `grounding` |
 | `user_memory` | `_id` = uid, `facts: [{ id, text, createdAt, conversationId }]` |
