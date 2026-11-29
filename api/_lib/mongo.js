@@ -18,6 +18,7 @@ async function ensureIndexes(db) {
     db.collection('messages').createIndex({ uid: 1 }),
     // Rate-limit windows delete themselves once they expire.
     db.collection('rate_limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection('digests').createIndex({ uid: 1, weekStart: -1 }, { unique: true }),
   ]);
 }
 

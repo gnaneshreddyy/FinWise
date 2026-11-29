@@ -86,7 +86,7 @@ describe('guide retrieval quality', () => {
   it('cites the source and review date with every excerpt', () => {
     const [result] = searchGuides('ppf limit');
     expect(result.source.url).toMatch(/^https:\/\//);
-    expect(result.reviewed).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(result.reviewed).toBe('22 November 2026');
     expect(result.excerpt).toMatch(/₹1,50,000/);
   });
 
@@ -96,5 +96,14 @@ describe('guide retrieval quality', () => {
       expect(article.body.length, article.id).toBeGreaterThanOrEqual(2);
     });
     expect(new Set(ARTICLES.map((article) => article.id)).size).toBe(ARTICLES.length);
+  });
+});
+
+describe('guide excerpts', () => {
+  it('returns the whole top guide, so advice in another paragraph is not lost', () => {
+    const [top] = searchGuides('someone wants my UPI PIN to send me money');
+    expect(top.id).toBe('upi-safety');
+    expect(top.excerpt).toMatch(/never need to enter your UPI PIN/);
+    expect(top.excerpt).toMatch(/1930/);
   });
 });

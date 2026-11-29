@@ -3,7 +3,12 @@
 // treated as made up, however plausible it looks.
 
 const MULTIPLIERS = { k: 1e3, thousand: 1e3, l: 1e5, lakh: 1e5, lakhs: 1e5, lac: 1e5, cr: 1e7, crore: 1e7, crores: 1e7 };
-const NUMBER = String.raw`(\d[\d,]*(?:\.\d+)?)`;
+// Grouped with commas (Indian "1,23,456" or Western "123,456") or with spaces
+// ("60 000", which models emit with narrow no-break spaces), else plain digits.
+const NUMBER = String.raw`(\d{1,3}(?:(?:,\d{2,3})+|(?: \d{3})+)(?:\.\d+)?|\d+(?:\.\d+)?)`;
+const digitsOnly = (text) => text.replace(/[, ]/g, '');
+// Typographic spaces (U+00A0, U+2007, U+2009, U+202F) behave as plain spaces.
+const normalizeSpaces = (text) => String(text).replace(/[\u00A0\u2007\u2009\u202F]/g, ' ');
 const SUFFIX = String.raw`\s*(k|thousand|lakhs?|lac|l|crores?|cr)?\b`;
 const MONEY_PATTERNS = [
   new RegExp(String.raw`(?:₹|\brs\.?|\binr)\s*${NUMBER}${SUFFIX}`, 'gi'),
@@ -14,19 +19,19 @@ const PERCENT_PATTERN = new RegExp(String.raw`${NUMBER}\s*(?:%|percent\b)`, 'gi'
 // How precisely a figure was written decides how far it may sit from the true
 // value: "₹30k" may stand for 29,790, but "₹29,790" has to be exact.
 function moneyFigure(text, digits, suffix) {
-  const raw = Number(digits.replace(/,/g, ''));
+  const raw = Number(digitsOnly(digits));
   if (!Number.isFinite(raw)) return null;
   const multiplier = MULTIPLIERS[suffix?.toLowerCase()] || 1;
   const value = raw * multiplier;
   const decimals = digits.split('.')[1]?.length || 0;
-  const trailingZeros = decimals ? 0 : (digits.replace(/,/g, '').match(/0+$/)?.[0].length || 0);
+  const trailingZeros = decimals ? 0 : (digitsOnly(digits).match(/0+$/)?.[0].length || 0);
   const unit = decimals ? multiplier / 10 ** decimals : multiplier * 10 ** trailingZeros;
   const cap = multiplier > 1 ? 0.05 : 0.02;
   return { kind: 'money', text: text.trim(), value, tolerance: Math.max(1, Math.min(unit / 2, value * cap)) };
 }
 
 export function extractFigures(reply = '') {
-  const text = String(reply).replace(/\*\*/g, '');
+  const text = normalizeSpaces(reply).replace(/\*\*/g, '');
   const figures = [];
   const seen = new Set();
   MONEY_PATTERNS.forEach((pattern) => {
@@ -38,7 +43,7 @@ export function extractFigures(reply = '') {
     }
   });
   for (const match of text.matchAll(PERCENT_PATTERN)) {
-    const value = Number(match[1].replace(/,/g, ''));
+    const value = Number(digitsOnly(match[1]));
     const decimals = match[1].split('.')[1]?.length || 0;
     figures.push({ kind: 'percent', text: match[0].trim(), value, tolerance: Math.max(0.5, 10 ** -decimals / 2) });
   }
@@ -84,6 +89,29 @@ export function checkGrounding(reply, sources) {
     checked: figures.length,
     ungrounded: ungrounded.map(({ kind, text, value }) => ({ kind, text, value })),
   };
+}
+
+// Last line of defence after a failed repair: drop every sentence that still
+// carries an untraceable figure, so a made-up number never reaches the user.
+// Returns null when nothing meaningful is left.
+export function redactUngrounded(reply, ungrounded) {
+  const offending = ungrounded.map((figure) => normalizeSpaces(figure.text).replace(/\s+/g, ' '));
+  const hasOffending = (sentence) => {
+    const plain = normalizeSpaces(sentence).replace(/\*\*/g, '').replace(/\s+/g, ' ');
+    return offending.some((text) => plain.includes(text));
+  };
+  const kept = String(reply)
+    .split('\n')
+    .map((line) =>
+      line
+        .split(/(?<=[.!?])\s+/)
+        .filter((sentence) => !hasOffending(sentence))
+        .join(' ')
+    )
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return kept.replace(/[*\s\-–•]/g, '').length >= 20 ? kept : null;
 }
 
 export function repairInstruction(ungrounded) {

@@ -171,9 +171,26 @@ describe('runAgent', () => {
     expect(model.calls[1].messages.at(-1).content).toMatch(/₹12,345/);
   });
 
-  it('returns an honest "unverified" result if the repair still invents figures', async () => {
+  it('removes sentences that still carry invented figures after the repair', async () => {
+    const model = scriptedModel([
+      { content: 'GST on jewellery is 3%.' },
+      { content: 'The gold guide says GST on jewellery is 3%. Gold ETFs are regulated by SEBI and track the gold price.' },
+    ]);
+    const result = await runAgent({ complete: model.complete, context, message: 'GST on gold?' });
+    expect(result.reply).toBe('Gold ETFs are regulated by SEBI and track the gold price.');
+    expect(result.grounding).toMatchObject({ status: 'redacted', removed: [{ kind: 'percent', text: '3%' }] });
+  });
+
+  it('falls back to a plain refusal when nothing survives redaction', async () => {
     const model = scriptedModel([{ content: 'About ₹12,345.' }, { content: 'Roughly ₹54,321.' }]);
     const result = await runAgent({ complete: model.complete, context, message: 'how much?' });
+    expect(result.grounding.status).toBe('redacted');
+    expect(result.reply).toMatch(/won't guess/);
+  });
+
+  it('can return the raw unverified answer when redaction is off', async () => {
+    const model = scriptedModel([{ content: 'About ₹12,345.' }, { content: 'Roughly ₹54,321.' }]);
+    const result = await runAgent({ complete: model.complete, context, message: 'how much?', redact: false });
     expect(result.grounding.status).toBe('unverified');
     expect(result.reply).toBe('Roughly ₹54,321.');
   });
@@ -203,7 +220,7 @@ describe('runAgent', () => {
       { role: 'assistant', content: 'Your gym is ₹2,222.', verified: false },
     ];
     const ok = await runAgent({ complete: scriptedModel([{ content: 'Yes, ₹12,000 for rent.' }]).complete, context, message: 'again?', history, repair: false });
-    const bad = await runAgent({ complete: scriptedModel([{ content: 'Gym is ₹2,222.' }]).complete, context, message: 'gym?', history, repair: false });
+    const bad = await runAgent({ complete: scriptedModel([{ content: 'Gym is ₹2,222.' }]).complete, context, message: 'gym?', history, repair: false, redact: false });
     expect(ok.grounding.status).toBe('verified');
     expect(bad.grounding.status).toBe('unverified');
   });
@@ -252,5 +269,24 @@ describe('retrieval tools', () => {
     const result = await runAgent({ complete: model.complete, context, message: 'last netflix?' });
     expect(result.grounding.status).toBe('verified');
     expect(JSON.parse(model.calls[1].messages.find((message) => message.role === 'tool').content).transactions.matching_count).toBeGreaterThan(0);
+  });
+});
+
+describe('number formats models actually emit', () => {
+  it('reads space-grouped thousands, including narrow no-break spaces', () => {
+    expect(extractFigures('A rebate of up to ₹60 000 applies')[0]).toMatchObject({ value: 60000 });
+    expect(extractFigures('standard deduction of ₹75 000')[0]).toMatchObject({ value: 75000 });
+    expect(extractFigures('income up to ₹4  lakh')[0]).toMatchObject({ value: 400000 });
+  });
+
+  it('does not glue unrelated numbers together', () => {
+    expect(extractFigures('₹500 30 times').map((figure) => figure.value)).toEqual([500]);
+    expect(extractFigures('₹4 lakh – ₹8 lakh').map((figure) => figure.value)).toEqual([400000, 800000]);
+  });
+
+  it('verifies the tax answer that used to be flagged', () => {
+    const guide = executeTool(context, 'search_finance_guides', { query: 'new regime rebate 12 lakh standard deduction' });
+    const reply = 'A rebate under Section 87A of up to ₹60 000 applies, and the standard deduction of ₹75 000 means salary up to ₹12.75 lakh can be tax-free.';
+    expect(checkGrounding(reply, [guide]).status).toBe('verified');
   });
 });

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Bell } from 'lucide-react';
 import { logout } from '../services/authService';
 
-const Navbar = ({ user, profile, appView, onChangeView, onLogout, onOpenProfile }) => {
+const Navbar = ({ user, profile, appView, onChangeView, onLogout, onOpenProfile, hasUnreadDigest = false, onOpenDigest }) => {
   const displayName = profile?.fullName || user?.displayName || user?.email?.split('@')[0] || 'User';
   const displayUsername = profile?.username ? `@${profile.username}` : null;
   const avatarInitial = displayName?.charAt(0)?.toUpperCase() || 'U';
@@ -80,8 +80,14 @@ const Navbar = ({ user, profile, appView, onChangeView, onLogout, onOpenProfile 
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-3">
-            <button className="hidden rounded-full p-2 hover:bg-raised sm:inline-flex">
+            <button
+              onClick={onOpenDigest}
+              className="relative hidden rounded-full p-2 hover:bg-raised sm:inline-flex"
+              aria-label={hasUnreadDigest ? 'Your weekly digest is ready' : 'Weekly digest'}
+              title={hasUnreadDigest ? 'Your weekly digest is ready' : 'Weekly digest'}
+            >
               <Bell className="w-5 h-5 text-ink-muted"/>
+              {hasUnreadDigest ? <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" /> : null}
             </button>
             
             {user ? (

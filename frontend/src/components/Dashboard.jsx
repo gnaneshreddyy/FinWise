@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Plus, Sparkles } from 'lucide-react';
 import { formatCurrency, getCurrentBalance } from '../services/financeSummary';
@@ -6,6 +6,7 @@ import { buildFinancialSnapshot } from '../../../core/finance/snapshot.js';
 import { chartAxisTick, chartGridStroke, chartTooltipStyle, colors } from '../theme';
 import TransactionForm from './TransactionForm';
 import QuickCapture from './QuickCapture';
+import DigestCard from './DigestCard';
 import { buildCategoryModel, suggestCategory } from '../../../core/capture/categorize.js';
 import TransactionRow from './TransactionRow';
 import AlertsCard from './AlertsCard';
@@ -58,6 +59,9 @@ export default function Dashboard({
   onClearSample,
   onChangeView,
   alerts = [],
+  digest = null,
+  digestFocus = 0,
+  onDigestRead,
   persistenceError = null,
 }) {
   const [timeframe, setTimeframe] = useState('3M');
@@ -76,6 +80,12 @@ export default function Dashboard({
   // Learned from this user's own filing; used by quick add, imports and the form.
   const categoryModel = useMemo(() => buildCategoryModel(transactions), [transactions]);
   const suggest = useCallback((description, direction) => suggestCategory(categoryModel, description, { direction }), [categoryModel]);
+
+  // The navbar bell bumps digestFocus; bring the digest into view when it does.
+  const digestRef = useRef(null);
+  useEffect(() => {
+    if (digestFocus > 0) digestRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [digestFocus]);
 
   const runSampleAction = async (action) => {
     setSampleBusy(true);
@@ -113,6 +123,10 @@ export default function Dashboard({
         </header>
 
         <QuickCapture transactions={transactions} categoryModel={categoryModel} onSave={onImportTransactions} />
+
+        {digest ? (
+          <DigestCard key={`${digest.weekStart}-${digestFocus}`} ref={digestRef} digest={digest} onRead={onDigestRead} startOpen={digestFocus > 0} />
+        ) : null}
 
         {hasSample ? (
           <div className="mb-6 flex flex-col gap-2 rounded-lg border border-line bg-surface px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">

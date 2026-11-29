@@ -78,6 +78,11 @@ function AnswerProvenance({ grounding, toolCalls = [] }) {
             <AlertTriangle size={12} /> Couldn&apos;t verify {grounding.ungrounded.map((figure) => figure.text).join(', ')}
           </span>
         ) : null}
+        {grounding?.status === 'redacted' ? (
+          <span className="flex items-center gap-1 text-warn" title={`Removed: ${grounding.removed.map((figure) => figure.text).join(', ')}`}>
+            <AlertTriangle size={12} /> Removed {grounding.removed.length === 1 ? 'a figure' : `${grounding.removed.length} figures`} I couldn&apos;t verify
+          </span>
+        ) : null}
         {toolCalls.length ? (
           <button onClick={() => setOpen((value) => !value)} className="text-ink-subtle hover:text-ink-muted">
             {open ? 'Hide' : 'How I got this'}

@@ -86,3 +86,6 @@ export const goalCreateSchema = z.object({
 // null clears the deadline; omitted fields are left unchanged.
 export const goalUpdateSchema = goalCreateSchema.partial().extend({ id: objectId, targetDate: dateKey.nullable().optional() });
 export const goalDeleteSchema = z.object({ id: objectId });
+
+export const digestQuerySchema = z.object({ history: z.enum(['1', 'true']).optional() });
+export const digestActionSchema = z.object({ action: z.literal('read'), weekStart: dateKey });

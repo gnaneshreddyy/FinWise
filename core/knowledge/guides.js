@@ -23,8 +23,12 @@ function guideIndex() {
 // "no guide covers this" than to cite something unrelated.
 const MIN_SCORE = 4;
 
-// Best few guides for a question, with the matching paragraph plus its
-// neighbour for context. One entry per guide.
+const reviewedLabel = new Date(`${KNOWLEDGE_REVIEWED}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+
+// Best few guides for a question, one entry per guide. The best match comes
+// back whole (guides are ~150 words, and the advice a question needs is often
+// in a different paragraph from the one that matched, e.g. "how to report
+// fraud" under a question about a PIN). Other matches return just the paragraph.
 export function searchGuides(query, { limit = 3 } = {}) {
   const hits = search(guideIndex(), query, { limit: 12 }).filter((hit) => hit.score >= MIN_SCORE);
   const seen = new Set();
@@ -33,13 +37,13 @@ export function searchGuides(query, { limit = 3 } = {}) {
     if (seen.has(hit.articleId)) continue;
     seen.add(hit.articleId);
     const article = ARTICLES.find((item) => item.id === hit.articleId);
-    const next = article.body[hit.position + 1];
     results.push({
       id: article.id,
       title: article.title,
       source: article.source,
-      reviewed: KNOWLEDGE_REVIEWED,
-      excerpt: next && hit.position === 0 ? `${hit.paragraph} ${next}` : hit.paragraph,
+      // In words: models misread "2026-11-22" as "Nov 2022".
+      reviewed: reviewedLabel,
+      excerpt: results.length === 0 ? article.body.join(' ') : hit.paragraph,
       score: Math.round(hit.score * 100) / 100,
     });
     if (results.length >= limit) break;

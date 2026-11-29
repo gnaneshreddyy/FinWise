@@ -1,5 +1,5 @@
 import { TOOLS, executeTool, toolDefinitions } from './tools.js';
-import { checkGrounding, repairInstruction } from './grounding.js';
+import { checkGrounding, redactUngrounded, repairInstruction } from './grounding.js';
 import { AGENT_SYSTEM_PROMPT } from './chat.js';
 
 // Provider-agnostic tool-calling loop.
@@ -20,7 +20,7 @@ function addUsage(total, usage) {
   };
 }
 
-export async function runAgent({ complete, context, message, history = [], memory = [], maxSteps = MAX_STEPS, repair = true }) {
+export async function runAgent({ complete, context, message, history = [], memory = [], maxSteps = MAX_STEPS, repair = true, redact = true }) {
   const overview = executeTool(context, 'get_overview', {});
   const ledger = [{ name: 'get_overview', args: {}, result: overview, prefetched: true }];
   const remembered = memory.length ? memory.map((fact) => `- ${fact.text}`).join('\n') : '(nothing yet)';
@@ -82,9 +82,19 @@ export async function runAgent({ complete, context, message, history = [], memor
       continue;
     }
 
+    // Still untraceable after the repair turn: remove those sentences rather than
+    // show them. The trace keeps what was removed, and the UI says so.
+    let finalReply = reply;
+    let finalGrounding = grounding;
+    if (grounding.status === 'unverified' && redact) {
+      const redacted = redactUngrounded(reply, grounding.ungrounded);
+      finalReply = redacted ?? "I couldn't find a figure for that in your data or in the finance guides, so I won't guess.";
+      finalGrounding = { ...checkGrounding(finalReply, evidence()), status: 'redacted', removed: grounding.ungrounded };
+    }
+
     return {
-      reply,
-      grounding,
+      reply: finalReply,
+      grounding: finalGrounding,
       repaired,
       firstDraft,
       toolCalls: ledger.filter((entry) => !entry.prefetched).map(({ name, args, result }) => ({ name, args, error: result?.error ?? null })),

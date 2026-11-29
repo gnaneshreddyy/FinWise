@@ -13,6 +13,7 @@ FinWise is a personal finance web app for people who pay with UPI and don't want
 - One-click sample data (three realistic months) for demos, removable without touching real entries.
 - Dashboard with balance, this month's money in/out, savings rate, a month-end spending projection and "heads up" alerts.
 - Plan page: 30-day balance forecast, automatically detected recurring payments, monthly budgets and savings goals, all computed without AI.
+- Weekly digest: every Monday, last week compared with your own typical week, top categories, new merchants, payments due in the next 7 days, budgets and goals needing attention. A short recap is written by the AI from those figures and grounding-checked; the bell lights up when it is unread.
 - Monthly statements: opening and closing balance, net movement and category split.
 - Insights: charts computed from your data, plus short takeaways written by an LLM from those same figures, with a computed fallback.
 - Tool-calling assistant: it looks figures up through finance tools, answers rules-and-rates questions from curated, dated Indian finance guides (with the source named), and can search your own past transactions and chats, and every ₹ amount and % in its answer is checked against what those tools returned before you see it. Each answer shows "N figures checked against your data" and how it got them. Saved conversations can be reopened or deleted.
@@ -43,7 +44,7 @@ Logging is the main reason people abandon finance apps, so getting data in has t
 | `categorize.js` | Suggests a category from, in order: how this user filed the same merchant before (recent filings weigh more, so corrections win), a curated list of Indian merchants and keywords, words shared with past descriptions, then "other" at low confidence. Leave-one-out accuracy on a realistic history is at least 95% (`capture.test.js`). |
 | `quickAdd.js` | Deterministic parser for typed notes: splits on commas/"and"/"aur" (not inside `1,200`), reads `₹1.2k`, `450/-`, `3.5L`, detects income words, and scopes date phrases the way people speak ("…zepto yesterday" dates the items before it). Pieces it cannot read go to `POST /api/capture`, where the LLM extracts them and amounts, dates and categories are validated again. |
 | `when.js` | "yesterday", "kal", "parso", weekdays, "12 oct", "5/10" (day first), never a future date |
-| `receipt.js` | Reads OCR text from Google Pay / PhonePe / Paytm screenshots: amount (even when OCR mangles ₹), payee, direction, date and time, UPI reference; rejects failed payments. OCR runs in the browser with tesseract.js. |
+| `receipt.js` | Reads OCR text from Google Pay / PhonePe / Paytm screenshots: amount (even when OCR mangles ₹), payee, direction, date and time, UPI reference; rejects failed payments. OCR runs in the browser with tesseract.js, code-split so it only downloads when someone scans. |
 | `statement.js` | Bank CSV import: RFC 4180 parsing, header detection under preamble rows, debit/credit or amount+type layouts, day-first dates, Indian number formats, and UPI/NEFT narrations reduced to the payee ("UPI/DR/4123/SWIGGY LTD/YESB/…" → "Swiggy Ltd"). |
 | `dedupe.js` | Flags drafts matching an existing transaction (same amount and direction, at most a day apart, compatible merchant); each existing row explains at most one draft. |
 
@@ -57,6 +58,15 @@ Retrieval is BM25 over paragraph chunks (title and tags repeated in each chunk) 
 
 The agent reaches this through `search_finance_guides`, and the user's own past through `search_my_history` (BM25 over transaction descriptions, plus earlier chats in MongoDB; only the user's own messages and answers that passed the grounding check are searchable). Guide figures become grounding evidence like any other tool result.
 
+## Weekly digest (Phase 5)
+
+`core/finance/digest.js` builds last Monday-to-Sunday: spent, earned and days logged; the median of up to 8 earlier weeks as "your typical week", with the difference and % change computed in code; each top category against its own typical week; merchants seen for the first time; recurring payments due in the next 7 days; budgets over or at risk; goal progress; unusual spending; and the forecast's lowest point.
+
+- **Storage**: one `digests` document per user per week (unique on `uid` + `weekStart`). Facts are recomputed on every view (one read, no model call), so entries logged late are never missed; the written recap is regenerated only when the week's numbers change (a fingerprint of count, spent and earned).
+- **Recap**: `core/ai/digest.js` asks for 2-3 sentences using only digest figures, then runs the grounding check. An ungrounded recap is discarded for a computed one, so the card never shows an invented number.
+- **Delivery**: `GET /api/digest` builds on first view. A Vercel cron (`vercel.json`, Mondays 02:30 UTC / 08:00 IST) calls `/api/cron/weekly-digest` with `CRON_SECRET` and pre-builds computed digests for users active in the last 5 weeks, without spending model tokens; the AI recap is added when the user opens it.
+- **UI**: a "Your week" card on the dashboard (collapses once read, "Past weeks" history), and the navbar bell shows a dot for an unread digest and jumps to it.
+
 ## How the AI layer works
 
 The model never sees raw client input as "your data", and never does the arithmetic.
@@ -67,7 +77,7 @@ The model never sees raw client input as "your data", and never does the arithme
 4. The server loads the last 12 turns of that conversation and the user's remembered facts from MongoDB.
 5. The **agent** (`core/ai/agent.js`) answers. It starts with a prefetched overview and can call eleven tools (`core/ai/tools.js`): spending summaries by period, category or merchant; period comparisons that return the difference and % change; transaction lists; recurring payments; a cash-flow forecast; a purchase simulator for "can I afford it"; budgets and goals; unusual spending; finance-guide search; and search over the user's own history. Tools validate their arguments with zod and return errors to the model instead of throwing. The loop is capped at six steps and must answer on the last one.
 6. In parallel, a small JSON extraction decides whether the message contains a lasting fact. Facts are filtered (no account numbers, PINs, OTPs), de-duplicated and capped at 20.
-7. **Grounding check** (`core/ai/grounding.js`): every ₹ amount and % in the draft is extracted (Indian formats included: `₹1,23,456`, `₹12k`, `₹1.2L`) and matched against the numbers in the tool results, the user's message, remembered facts and earlier verified answers. Rounding is allowed in proportion to how the figure was written (`₹30k` may stand for 29,790; `₹29,790` must be exact). If anything cannot be traced, the model gets one repair turn listing the offending figures; if it still invents numbers, the answer is returned marked unverified and the UI says which figure.
+7. **Grounding check** (`core/ai/grounding.js`): every ₹ amount and % in the draft is extracted (Indian formats included: `₹1,23,456`, `₹12k`, `₹1.2L`) and matched against the numbers in the tool results, the user's message, remembered facts and earlier verified answers. Rounding is allowed in proportion to how the figure was written (`₹30k` may stand for 29,790; `₹29,790` must be exact). Space-grouped numbers (`₹60 000`, often with narrow no-break spaces) are read too. If anything cannot be traced, the model gets one repair turn listing the offending figures; if it still invents numbers, every sentence carrying one is removed before the reply is shown (or the assistant says it won't guess), and the UI says "Removed a figure I couldn't verify".
 8. Both turns are stored with the tool trace, grounding result, model and token usage. Insights takeaways go through the same check and ungrounded ones are dropped; charts are always computed, never generated.
 
 The same `core/` code runs in the browser for instant, offline-safe fallbacks.
@@ -83,22 +93,18 @@ The same `core/` code runs in the browser for instant, offline-safe fallbacks.
 
 `--mode=both` runs the same questions through the old approach (whole snapshot in the prompt, no tools) for comparison. Full transcripts go to `evals/results/` (git-ignored).
 
-Latest run (`openai/gpt-oss-120b` on Groq, 22 Nov 2026):
+Results on `openai/gpt-oss-120b` (Groq):
 
-| | Correct figure | Grounded | Right tool | Behaviour | Tokens / question |
+| 21 questions | Correct figure | Grounded | Right tool | Behaviour | Tokens / question |
 | --- | --- | --- | --- | --- | --- |
-| Snapshot in prompt (before) | 83% (10/12) | 69% (11/16) | n/a | 100% (3/3) | 2,278 |
-| Agent + grounding (now) | **100% (12/12)** | **100% (16/16)** | 100% (14/14) | 100% (3/3) | 5,181 |
+| Snapshot in prompt (before, 22 Nov) | 93% (14/15) | 67% (14/21) | n/a | 100% (5/5) | 2,299 |
+| Agent + grounding (29 Nov) | **100% (15/15)** | **100% (21/21)** | 100% (19/19) | 80% (4/5) | 5,627 |
 
-Phase 4 questions (guides and history), run the same day. The snapshot baseline answered rules questions from memory and failed grounding on both figure questions (it quoted ₹1,50,000 and ₹12 lakh with nothing to trace them to). The agent run below used `openai/gpt-oss-20b`, because the 120b model's free daily quota (200,000 tokens) was used up by the earlier runs; re-run with `npm run eval -- --only=guide_ppf_limit,guide_tax_free_salary,guide_upi_pin,guide_not_covered,history_last_netflix` for 120b numbers.
+The one behaviour miss in that run: asked about entering a UPI PIN to receive money, the agent refused and cited the NPCI guide but did not say how to report fraud. The cause was retrieval, not the model: the guide search returned the matching paragraph and its neighbour, and the reporting advice (1930, cybercrime.gov.in) sat in the third. The top guide is now returned whole. Re-running the four guide questions afterwards passed all checks (4/4 grounded, 2/2 behaviour). Two other findings from that re-run are now fixed too: figures written as `₹60 000` with narrow no-break spaces were not being parsed, and on the GST question the model once attributed an invented "3%" to the gold guide; the grounding check caught it, and the redaction step now guarantees such a sentence is never shown.
 
-| Agent, `gpt-oss-20b` | Correct figure | Grounded | Right tool | Behaviour |
-| --- | --- | --- | --- | --- |
-| 5 retrieval questions | 100% (3/3) | 100% (5/5) | 100% (5/5) | 50% (1/2) |
+**End to end** (`npm run e2e`): 13 checks against the real MongoDB and model with a throwaway user id: sample data saved and read back, budgets and goals, an agent answer with a verified figure, a follow-up that uses conversation history, a finance-guide answer, memory picking up a stated goal, the stored tool trace, insights, the quick-add LLM fallback ("she paid half of 640" → ₹320), the weekly digest (built, cached, marked read), rate limiting, and the auth guard rejecting missing and forged tokens. Last run 29 Nov 2026: 13/13, with all 206 test documents removed afterwards.
 
-The behaviour miss: asked about entering a UPI PIN to receive money, it refused and cited the NPCI guide but did not say how to report fraud (1930, cybercrime.gov.in). On the GST question no guide covers, the first draft quoted a rate from memory; the grounding check rejected it and the final answer said no guide covers it.
-
-The baseline invented figures it had calculated itself (a "₹2,202" difference, a "₹24,600" post-purchase balance) and could not answer merchant questions at all. The agent needed the repair turn on 4 of 16 questions; each time the second draft passed. The cost is about 2.3× the tokens per question. Wall-clock times on Groq's free tier (8,000 tokens a minute) are dominated by rate-limit waits, so they are not reported as latency.
+The baseline invented figures it had calculated itself (a "₹2,202" difference, a "₹24,600" post-purchase balance) could not answer merchant questions at all, and answered rules questions from memory (₹1,50,000 and ₹12 lakh with nothing to trace them to). The agent needed the repair turn on 4 of 21 questions; each time the second draft passed. The cost is about 2.3× the tokens per question. Wall-clock times on Groq's free tier (8,000 tokens a minute) are dominated by rate-limit waits, so they are not reported as latency.
 
 ## Architecture
 
@@ -119,10 +125,13 @@ api/                 Vercel serverless functions (the only backend)
   transactions.js    GET/POST/PATCH/DELETE /api/transactions
   squads.js          GET/POST /api/squads (create, invite, join; points awarded server-side)
   plans.js           GET/POST/PATCH/DELETE /api/plans?kind=budget|goal
+  digest.js          GET/POST /api/digest (last week's digest, history, mark read)
+  cron/weekly-digest.js  Monday cron that pre-builds digests (needs CRON_SECRET)
   capture.js         POST /api/capture (LLM extraction for quick-add pieces the local parser could not read)
   _lib/              Token verification, rate limiting, LLM client, MongoDB stores
 
 evals/               Golden questions, fixed sample user, scoring runner (npm run eval)
+scripts/e2e.mjs      Live end-to-end check (npm run e2e)
 
 backend/server.js    Local dev server: the same api/ handlers on Express, under /api
 scripts/dev.mjs      Runs the API and Vite together (npm run dev)
@@ -153,6 +162,7 @@ Firebase Authentication issues ID tokens; that is its only job. All data lives i
 | `budgets` | `uid`, `category` (unique together), `monthlyLimit` |
 | `goals` | `uid`, `name`, `targetAmount`, `savedAmount`, optional `targetDate` |
 | `rate_limits` | Per-user, per-window counters with a TTL index |
+| `digests` | `uid`, `weekStart`, `weekEnd`, `facts`, `summary`, `summarySource` (`ai`/`computed`), `grounding`, `fingerprint`, `readAt` |
 
 Other users only ever see a public projection of a profile (name, username, photo, points), never email or money data.
 
@@ -167,6 +177,7 @@ Create a root `.env` for local development (see `.env.example`).
 | `FIREBASE_SERVICE_ACCOUNT` | Server | Service-account JSON, raw or base64, used only to verify ID tokens. Firebase console → Project settings → Service accounts → Generate new private key. |
 | `MONGODB_URI` | Server | Atlas connection string (all app data) |
 | `MONGODB_DB` | Server | Optional, defaults to `finwise` |
+| `CRON_SECRET` | Server | Random string; Vercel sends it to the weekly digest cron, which rejects calls without it. |
 | `LLM_MAX_RETRY_WAIT_MS` | Server | Optional. How long to wait out provider rate limits per call, default 6000. The eval runner raises it. |
 | `VITE_FIREBASE_*` | Browser | Firebase web config |
 | `API_PORT` | Dev only | Port for the local API server, default `3000`. Vite proxies `/api` to it. |
@@ -188,6 +199,7 @@ npm run dev:frontend
 ```bash
 npm test        # vitest: finance engine, capture parsers, categoriser accuracy, retrieval quality, tools, grounding, agent loop (scripted model), memory, rate limiting
 npm run eval    # live model eval: 21 golden questions (needs GROQ_API_KEY); --mode=both compares with the snapshot baseline
+npm run e2e     # live end-to-end check against the real MongoDB and model with a throwaway user id; deletes everything it wrote
 npm run lint
 npm run build
 ```
@@ -195,7 +207,7 @@ npm run build
 ## Deployment
 
 - Vercel deploys the Vite app plus the functions in `api/`. Root directory `./`, build `npm run build`, output `dist`.
-- Set `GROQ_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `MONGODB_URI` and the `VITE_FIREBASE_*` variables in Vercel.
+- Set `GROQ_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `MONGODB_URI`, `CRON_SECRET` and the `VITE_FIREBASE_*` variables in Vercel. The weekly digest cron is declared in `vercel.json`.
 - In Atlas → Network Access, allow `0.0.0.0/0` (Vercel functions have no fixed IP), relying on the database user's password.
 - In Firebase, enable the Email/Password and Google sign-in providers and add the Vercel domain to Authorized domains. Firestore is not used and does not need to be enabled.
 

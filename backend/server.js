@@ -15,6 +15,8 @@ import transactions from '../api/transactions.js';
 import squads from '../api/squads.js';
 import plans from '../api/plans.js';
 import capture from '../api/capture.js';
+import digest from '../api/digest.js';
+import weeklyDigestCron from '../api/cron/weekly-digest.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(rootDir, '.env'), quiet: true });
@@ -34,6 +36,8 @@ app.all('/api/transactions', transactions);
 app.all('/api/squads', squads);
 app.all('/api/plans', plans);
 app.post('/api/capture', capture);
+app.all('/api/digest', digest);
+app.get('/api/cron/weekly-digest', weeklyDigestCron); // needs CRON_SECRET in .env
 
 const missing = ['MONGODB_URI', 'FIREBASE_SERVICE_ACCOUNT', 'GROQ_API_KEY'].filter((key) => !process.env[key]);
 app

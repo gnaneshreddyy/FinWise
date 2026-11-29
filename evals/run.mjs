@@ -117,6 +117,8 @@ function summarize(mode, results) {
     tool_selection: rate(answered, 'tool'),
     behaviour: rate(answered, 'behaviour'),
     repaired: answered.filter((result) => result.repaired).length,
+    // Answers whose untraceable sentences were removed before display (still counted as grounded).
+    redacted: answered.filter((result) => result.grounding?.status === 'redacted').length,
     median_ms: latencies[Math.floor(latencies.length / 2)] ?? null,
     avg_tokens: answered.length ? Math.round(answered.reduce((sum, result) => sum + (result.tokens || 0), 0) / answered.length) : null,
   };
@@ -150,7 +152,7 @@ for (const mode of modes) {
 console.log('\n== summary ==');
 report.summaries.forEach((summary) => {
   console.log(
-    `${summary.mode.padEnd(9)} correct ${pct(summary.correct).padEnd(13)} grounded ${pct(summary.grounded).padEnd(13)} tools ${pct(summary.tool_selection).padEnd(13)} behaviour ${pct(summary.behaviour).padEnd(10)} median ${summary.median_ms}ms  tokens ${summary.avg_tokens}  errors ${summary.errors}`
+    `${summary.mode.padEnd(9)} correct ${pct(summary.correct).padEnd(13)} grounded ${pct(summary.grounded).padEnd(13)} tools ${pct(summary.tool_selection).padEnd(13)} behaviour ${pct(summary.behaviour).padEnd(10)} repaired ${summary.repaired}  redacted ${summary.redacted}  median ${summary.median_ms}ms  tokens ${summary.avg_tokens}  errors ${summary.errors}`
   );
 });
 

@@ -16,6 +16,7 @@ import { generateSampleTransactions } from '../../core/finance/sampleData.js';
 import { analyzeFinances } from '../../core/finance/engine.js';
 import { addGoal, editGoal, getPlans, removeBudget, removeGoal, saveBudget } from './services/plans';
 import { logout } from './services/authService';
+import { getDigest, markDigestRead } from './services/digest';
 import Home from './components/Home';
 import Dashboard from './components/Dashboard';
 import Navbar from './components/Navbar';
@@ -51,6 +52,8 @@ function App() {
   const [transactionError, setTransactionError] = useState(null);
   const [plans, setPlans] = useState({ budgets: [], goals: [] });
   const [plansError, setPlansError] = useState(null);
+  const [digest, setDigest] = useState(null);
+  const [digestFocus, setDigestFocus] = useState(0);
 
   // The whole finance engine runs in the browser on the same code the server uses for the AI.
   const analysis = useMemo(
@@ -72,7 +75,14 @@ function App() {
     setTransactionError(null);
     setPlans({ budgets: [], goals: [] });
     setPlansError(null);
+    setDigest(null);
   };
+
+  // Last week's digest is built on the server on first request; failures only hide the card.
+  const refreshDigest = () =>
+    getDigest()
+      .then(setDigest)
+      .catch((error) => console.warn('Weekly digest unavailable:', error.message));
 
   const handleLogout = async () => {
     try {
@@ -112,6 +122,7 @@ function App() {
         setTransactions(loadedTransactions);
         setPlans(loadedPlans);
         setTransactionError(null);
+        refreshDigest();
       } catch (transactionLoadError) {
         console.error('Failed to load transactions:', transactionLoadError);
         setTransactions([]);
@@ -157,6 +168,7 @@ function App() {
   const handleImportTransactions = withPersistence(async (inputs) => {
     const created = await saveTransactions(inputs);
     setTransactions((prev) => sortTransactions([...created, ...prev]));
+    refreshDigest(); // imports often back-fill last week
   });
 
   const handleUpdateTransaction = withPersistence(async (id, values) => {
@@ -172,11 +184,13 @@ function App() {
   const handleLoadSample = withPersistence(async () => {
     const created = await addSampleTransactions(generateSampleTransactions());
     setTransactions((prev) => sortTransactions([...created, ...prev]));
+    refreshDigest();
   });
 
   const handleClearSample = withPersistence(async () => {
     const removed = new Set(await clearSampleTransactions());
     setTransactions((prev) => prev.filter((item) => !removed.has(item.id)));
+    refreshDigest();
   });
 
   const dashboard = (
@@ -190,6 +204,13 @@ function App() {
       onClearSample={handleClearSample}
       onChangeView={setAppView}
       alerts={analysis.alerts}
+      digest={digest}
+      digestFocus={digestFocus}
+      onDigestRead={(weekStart) =>
+        markDigestRead(weekStart)
+          .then(() => setDigest((current) => (current ? { ...current, readAt: new Date().toISOString() } : current)))
+          .catch((error) => console.warn('Could not mark digest as read:', error.message))
+      }
       persistenceError={transactionError}
     />
   );
@@ -264,6 +285,11 @@ function App() {
             setAppView('profile');
           }}
           onLogout={handleLogout}
+          hasUnreadDigest={Boolean(digest && !digest.readAt)}
+          onOpenDigest={() => {
+            setAppView('dashboard');
+            setDigestFocus((count) => count + 1);
+          }}
         />
       )}
 
